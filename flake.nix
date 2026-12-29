@@ -44,6 +44,9 @@
             postInstall = ''
               install -Dm644 assets/zeqoncontrol.desktop $out/share/applications/zeqoncontrol.desktop
               install -Dm644 assets/zeqoncontrol.svg $out/share/icons/hicolor/scalable/apps/zeqoncontrol.svg
+              for s in 32 48 64 128 256 512; do
+                install -Dm644 assets/icons/zeqoncontrol-''${s}.png $out/share/icons/hicolor/''${s}x''${s}/apps/zeqoncontrol.png
+              done
               wrapProgram $out/bin/zeqoncontrol \
                 --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
                 --prefix PATH : "${pkgs.lib.makeBinPath runtimeTools}"

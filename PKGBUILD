@@ -22,6 +22,9 @@ package() {
   install -Dm755 "target/release/zeqoncontrol" "$pkgdir/usr/bin/zeqoncontrol"
   install -Dm644 "assets/zeqoncontrol.desktop" "$pkgdir/usr/share/applications/zeqoncontrol.desktop"
   install -Dm644 "assets/zeqoncontrol.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/zeqoncontrol.svg"
+  for s in 32 48 64 128 256 512; do
+    install -Dm644 "assets/icons/zeqoncontrol-${s}.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/zeqoncontrol.png"
+  done
   install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 "configs/wm-snippets.md" "$pkgdir/usr/share/doc/$pkgname/wm-snippets.md"
 }

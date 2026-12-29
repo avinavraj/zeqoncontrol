@@ -11,6 +11,12 @@ rm -f "$HOME/.config/systemd/user/zeqoncontrol-dsp.service" \
       "$HOME/.local/bin/zeqoncontrol" \
       "$HOME/.local/share/applications/zeqoncontrol.desktop" \
       "$HOME/.local/share/icons/hicolor/scalable/apps/zeqoncontrol.svg"
+for s in 32 48 64 128 256 512; do
+  rm -f "$HOME/.local/share/icons/hicolor/${s}x${s}/apps/zeqoncontrol.png"
+done
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true

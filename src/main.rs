@@ -55,11 +55,18 @@ fn main() -> Result<(), eframe::Error> {
         }
     }
 
+    let icon = egui::IconData {
+        rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    };
+
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title("zeqoncontrol")
             .with_app_id("zeqoncontrol")
+            .with_icon(icon)
             .with_inner_size(Vec2::new(520.0, 790.0))
             .with_min_inner_size(Vec2::new(480.0, 720.0))
             .with_resizable(true),
