@@ -16,7 +16,9 @@ mkdir -p "$HOME/.local/bin" \
          "$HOME/.config/systemd/user"
 
 install -m 755 "$BIN_SRC" "$HOME/.local/bin/zeqoncontrol"
-install -m 644 "$ASSETS_DIR/zeqoncontrol.desktop" "$HOME/.local/share/applications/zeqoncontrol.desktop"
+sed "s|^Exec=zeqoncontrol$|Exec=$HOME/.local/bin/zeqoncontrol|" \
+  "$ASSETS_DIR/zeqoncontrol.desktop" > "$HOME/.local/share/applications/zeqoncontrol.desktop"
+chmod 644 "$HOME/.local/share/applications/zeqoncontrol.desktop"
 install -m 644 "$ASSETS_DIR/zeqoncontrol.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/zeqoncontrol.svg"
 for s in 32 48 64 128 256 512; do
   mkdir -p "$HOME/.local/share/icons/hicolor/${s}x${s}/apps"

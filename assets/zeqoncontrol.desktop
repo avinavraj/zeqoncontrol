@@ -6,6 +6,6 @@ Comment=Tactile PipeWire volume control, codec selector, VC lock, and 10-band eq
 Exec=zeqoncontrol
 Icon=zeqoncontrol
 Terminal=false
-Categories=AudioVideo;Audio;Mixer;Settings;
+Categories=AudioVideo;Audio;Mixer;
 Keywords=audio;volume;mixer;equalizer;pipewire;bluetooth;codec;pavucontrol;
 StartupWMClass=zeqoncontrol
