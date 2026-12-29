@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Zeqon Control
+GenericName=Audio Mixer & Equalizer
+Comment=Tactile PipeWire volume control, codec selector, VC lock, and 10-band equalizer
+Exec=zeqoncontrol
+Icon=zeqoncontrol
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Settings;
+Keywords=audio;volume;mixer;equalizer;pipewire;bluetooth;codec;pavucontrol;
+StartupWMClass=zeqoncontrol

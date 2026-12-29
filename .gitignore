@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Arch packaging artifacts
+/pkg/
+/src/*.tar.*
+*.pkg.tar.*
+
+# Nix build output
+/result
+/result-*
+
+# Editor & OS junk
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Local user configs (never commit personal settings)
+config.json
+dsp.conf
