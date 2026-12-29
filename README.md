@@ -19,8 +19,8 @@ A lightweight, hardware-styled audio mixer, Bluetooth codec switcher, VC routing
 | --- | --- |
 | **DECK** | Everyday controls: Master rotary knob, real stereo L/R Balance knob, output/app/mic faders (optional 150% boost with amber clip warnings), **VC Guard** toggles (`BT LOCK`, `PIN OUT`, `PIN MIC`), dynamic **Codec / Profile** dropdown, quick mute/EQ/output/mic/lock buttons, live service status, and a real audio-reactive FFT spectrum meter. |
 | **EQ** | Sound shaping: 10 vertical hardware sliders (`32 Hz` → `16 kHz`, Q `1.41`), a taller interactive frequency response curve (drag, scroll wheel, or double-click to reset), **Dynamic Bass Boost** (`85 Hz` low-shelf), **Air / Clarity** (`10 kHz` high-shelf), **Preamp Trim**, **Auto-Headroom** anti-clipping protection, and 8 presets. Saves **per-device EQ profiles** automatically. |
-| **PLAYBACK** | Full `pavucontrol`-style mixer: output and input devices with default selection, persistent device `LOCK`, profile/codec pickers, and per-app streams with volume, mute, output routing, and persistent `PIN` rules. |
-| **SET** | Appearance and system controls: 5 LED themes, glow intensity, corner screws, live FFT meter toggle, optional 150% volume overdrive, PipeWire lock preferences, and background service controls. |
+| **PLAYBACK** | Full `pavucontrol` replacement: one-click **Routing Scenes** (e.g., *VC Split*, *Solo*, *Speakers*), outputs and inputs with default selection, persistent device `LOCK`, profile/codec pickers, playback app streams with volume, mute, output routing, persistent `PIN`, and per-app **`EQ` / `RAW`** split bypass — plus a **Recording / Mic Apps** list with per-app mic routing. |
+| **SET** | Appearance and system controls: 5 LED themes, glow intensity, corner screws, live FFT meter toggle, optional 150% volume overdrive, PipeWire lock preferences, **system tray icon**, background service controls, and keyboard hotkey legend. |
 
 ### Built-in themes
 Matte anodized charcoal chassis with 5 switchable LED accents:
@@ -35,7 +35,18 @@ Closing the GUI window does **not** kill your equalizer, Bluetooth lock, codec, 
 - **10-band EQ:** runs as an isolated user service (`zeqoncontrol-dsp.service`) executing `pipewire -c ~/.config/zeqoncontrol/dsp.conf`. Stops cleanly on bypass or uninstall.
 - **Output / Mic locks, disconnect fallback & app pins:** enforced by `zeqoncontrol-guard.service` (`zeqoncontrol --daemon`). If a locked Bluetooth headset disconnects, audio and EQ automatically fall back to your connected system output — and snap back when it reconnects.
 - **Bluetooth HFP autoswitch lock:** persisted natively through WirePlumber 0.5 (`wpctl settings --save bluetooth.autoswitch-to-headset-profile false`).
-- **Selected codec/profile:** persisted natively by PipeWire/WirePlumber.
+- **Selected codec/profile & per-device reconnect memory:** preferred codec and volume are remembered per Bluetooth headset and automatically restored on reconnect.
+- **System tray icon (optional):** native StatusNotifierItem icon (via pure-Rust `ksni`) running inside `zeqoncontrol-guard.service` with quick Mute, EQ, BT Lock, Output switcher, and Routing Scenes menu.
+
+### Keyboard hotkeys
+| Key | Action |
+| --- | --- |
+| `1` / `2` / `3` / `4` | Switch tabs (`DECK` / `EQ` / `PLAYBACK` / `SET`) |
+| `M` | Toggle master mute |
+| `E` | Toggle persistent 10-band EQ service |
+| `B` | Toggle Bluetooth HFP lock |
+| `↑` / `↓` | Adjust master volume `±5%` |
+| `Esc` | Close GUI window (background services keep running) |
 
 ### Real audio-reactive spectrum
 The meter captures `@DEFAULT_MONITOR@` via `parec` (24 kHz mono) and runs a pure-Rust 512-point Hann-windowed radix-2 FFT across 14 log-spaced bands (`30 Hz` → `11.8 kHz`). Bars respond to actual playback and drop to zero on silence. You can turn it off anytime in **SET** (`LIVE FFT SPECTRUM METER`).

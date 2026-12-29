@@ -329,7 +329,8 @@ pub fn stop_dsp_service() -> Result<(), String> {
 pub fn start_guard_service() -> Result<(), String> {
     ensure_guard_unit()?;
     let _ = systemctl_user(&["daemon-reload"]);
-    systemctl_user(&["enable", "--now", GUARD_SERVICE_NAME])
+    systemctl_user(&["enable", GUARD_SERVICE_NAME])?;
+    systemctl_user(&["restart", GUARD_SERVICE_NAME])
 }
 
 pub fn stop_guard_service() -> Result<(), String> {

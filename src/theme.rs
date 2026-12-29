@@ -131,6 +131,25 @@ pub struct DeviceEqProfile {
     pub auto_preamp: bool,
 }
 
+/// Saved per-device reconnect preferences (preferred codec profile name & volume).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DevicePreference {
+    pub preferred_profile_name: Option<String>,
+    pub preferred_volume: Option<f32>,
+}
+
+/// One-click multi-device audio routing scene (e.g., VC Split, Solo, Speakers).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RoutingScene {
+    pub name: String,
+    pub default_output_node: Option<String>,
+    pub default_input_node: Option<String>,
+    pub bt_lock: bool,
+    pub eq_enabled: bool,
+    pub eq_preset_idx: usize,
+    pub pinned_streams: HashMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -145,6 +164,9 @@ pub struct AppConfig {
     pub preferred_input_node: Option<String>,
     pub pinned_streams: HashMap<String, String>,
     pub device_eq_profiles: HashMap<String, DeviceEqProfile>,
+    pub device_preferences: HashMap<String, DevicePreference>,
+    pub routing_scenes: Vec<RoutingScene>,
+    pub active_scene_name: Option<String>,
     pub dsp_enabled: bool,
     pub dsp_preset_idx: usize,
     pub dsp_eq_bands: [f32; 10],
@@ -155,6 +177,7 @@ pub struct AppConfig {
     pub rnnoise_enabled: bool,
     pub allow_overdrive: bool,
     pub run_guard_daemon: bool,
+    pub show_tray_icon: bool,
     pub balance: f32,
 }
 
@@ -172,6 +195,9 @@ impl Default for AppConfig {
             preferred_input_node: None,
             pinned_streams: HashMap::new(),
             device_eq_profiles: HashMap::new(),
+            device_preferences: HashMap::new(),
+            routing_scenes: Vec::new(),
+            active_scene_name: None,
             dsp_enabled: false,
             dsp_preset_idx: 7,
             dsp_eq_bands: [2.5, 3.0, 1.5, -0.5, -1.0, 0.5, 2.0, 3.0, 2.0, 1.0],
@@ -182,6 +208,7 @@ impl Default for AppConfig {
             rnnoise_enabled: false,
             allow_overdrive: false,
             run_guard_daemon: true,
+            show_tray_icon: true,
             balance: 0.5,
         }
     }

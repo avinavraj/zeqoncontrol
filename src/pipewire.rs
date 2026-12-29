@@ -1,4 +1,4 @@
-use crate::model::{AudioDevice, AudioProfile, AudioStream, DeviceKind};
+use crate::model::{AudioDevice, AudioProfile, AudioStream, DeviceKind, RecordingStream};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::process::Command;
@@ -7,6 +7,7 @@ use std::process::Command;
 pub struct PipeWireSnapshot {
     pub devices: Vec<AudioDevice>,
     pub streams: Vec<AudioStream>,
+    pub recording_streams: Vec<RecordingStream>,
     pub bt_autoswitch_disabled: Option<bool>,
 }
 
@@ -148,10 +149,12 @@ pub fn fetch_snapshot() -> Option<PipeWireSnapshot> {
         }
     }
 
-    // Pass 2: sinks, sources, streams
+    // Pass 2: sinks, sources, playback streams, recording streams
     let mut devices = Vec::new();
     let mut streams = Vec::new();
+    let mut recording_streams = Vec::new();
     let mut sink_ids = std::collections::HashSet::new();
+    let mut source_ids = std::collections::HashSet::new();
 
     for obj in objects {
         if obj.get("type").and_then(Value::as_str) != Some("PipeWire:Interface:Node") {
@@ -188,6 +191,7 @@ pub fn fetch_snapshot() -> Option<PipeWireSnapshot> {
                     sink_ids.insert(id);
                     DeviceKind::Output
                 } else {
+                    source_ids.insert(id);
                     DeviceKind::Input
                 };
                 let is_default = match kind {
@@ -254,15 +258,57 @@ pub fn fetch_snapshot() -> Option<PipeWireSnapshot> {
                     pinned_to_target: false,
                 });
             }
+            "Stream/Input/Audio" => {
+                let app_name = props
+                    .get("application.name")
+                    .or_else(|| props.get("node.name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("App")
+                    .to_string();
+                let lower_name = format!("{} {}", app_name, node_name).to_lowercase();
+                // Skip monitor/meter/internal loopback captures (including our own FFT `parec`).
+                if lower_name.contains("pavucontrol")
+                    || lower_name.contains("pulseaudio volume control")
+                    || lower_name.contains("parec")
+                    || lower_name.contains("internal")
+                    || node_name.starts_with("bluez_capture_internal")
+                {
+                    continue;
+                }
+                let media_role = props
+                    .get("media.role")
+                    .or_else(|| props.get("media.name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Capture")
+                    .to_string();
+                let object_serial = props
+                    .get("object.serial")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                    .map(|v| v as u32);
+                recording_streams.push(RecordingStream {
+                    id,
+                    serial: object_serial,
+                    app_name,
+                    media_role,
+                    volume,
+                    muted,
+                    source_device_id: 0,
+                });
+            }
             _ => {}
         }
     }
 
-    // Match stream links strictly against real Audio/Sink nodes (ignore pavucontrol meters!)
+    // Match playback links strictly against real Audio/Sink nodes (ignore meter links)
     let mut link_targets: HashMap<u32, u32> = HashMap::new();
+    // Match recording links strictly from real Audio/Source nodes -> recording stream node
+    let mut recording_sources: HashMap<u32, u32> = HashMap::new();
     for (src_node, dst_node) in raw_links {
         if sink_ids.contains(&dst_node) {
             link_targets.entry(src_node).or_insert(dst_node);
+        }
+        if source_ids.contains(&src_node) {
+            recording_sources.entry(dst_node).or_insert(src_node);
         }
     }
 
@@ -286,7 +332,20 @@ pub fn fetch_snapshot() -> Option<PipeWireSnapshot> {
             .unwrap_or(default_out_id);
     }
 
+    let default_in_id = devices
+        .iter()
+        .find(|d| d.kind == DeviceKind::Input && d.is_default)
+        .map(|d| d.id)
+        .unwrap_or(0);
+    for rec in &mut recording_streams {
+        rec.source_device_id = recording_sources
+            .get(&rec.id)
+            .copied()
+            .unwrap_or(default_in_id);
+    }
+
     streams.sort_by(|a, b| a.app_name.to_lowercase().cmp(&b.app_name.to_lowercase()));
+    recording_streams.sort_by(|a, b| a.app_name.to_lowercase().cmp(&b.app_name.to_lowercase()));
 
     if bt_autoswitch_disabled.is_none() {
         bt_autoswitch_disabled = query_bt_autoswitch_disabled();
@@ -295,6 +354,7 @@ pub fn fetch_snapshot() -> Option<PipeWireSnapshot> {
     Some(PipeWireSnapshot {
         devices,
         streams,
+        recording_streams,
         bt_autoswitch_disabled,
     })
 }
@@ -529,6 +589,54 @@ pub fn move_stream_to_sink(serial: Option<u32>, app_name: &str, target_sink_name
         .args(["move-sink-input", &idx, target_sink_name])
         .output()
         .map_err(|e| format!("pactl move-sink-input: {e}"))?;
+    if mv.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&mv.stderr).trim().to_string())
+    }
+}
+
+/// Moves a recording/mic stream (`Stream/Input/Audio`) to a target input source via `pactl`.
+pub fn move_recording_to_source(
+    serial: Option<u32>,
+    app_name: &str,
+    target_source_name: &str,
+) -> Result<(), String> {
+    let out = Command::new("pactl")
+        .args(["list", "source-outputs"])
+        .output()
+        .map_err(|e| format!("pactl list source-outputs: {e}"))?;
+    if !out.status.success() {
+        return Err("pactl list source-outputs failed".into());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut cur_idx: Option<String> = None;
+    let mut matched_idx: Option<String> = None;
+    let serial_needle = serial.map(|s| format!("object.serial = \"{s}\""));
+    let app_needle = format!("application.name = \"{app_name}\"");
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Source Output #") {
+            cur_idx = Some(rest.trim().to_string());
+        } else if let Some(ref idx) = cur_idx {
+            if let Some(ref needle) = serial_needle {
+                if trimmed == needle {
+                    matched_idx = Some(idx.clone());
+                    break;
+                }
+            }
+            if matched_idx.is_none() && trimmed == app_needle {
+                matched_idx = Some(idx.clone());
+            }
+        }
+    }
+
+    let idx = matched_idx.ok_or_else(|| format!("recording stream '{app_name}' not found"))?;
+    let mv = Command::new("pactl")
+        .args(["move-source-output", &idx, target_source_name])
+        .output()
+        .map_err(|e| format!("pactl move-source-output: {e}"))?;
     if mv.status.success() {
         Ok(())
     } else {

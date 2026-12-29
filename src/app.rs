@@ -19,6 +19,7 @@ pub struct ZeqonApp {
     pub config: AppConfig,
     pub audio: AudioState,
     pub view: ActiveView,
+    pub scene_draft: String,
     pub save_status: Option<String>,
 }
 
@@ -40,6 +41,7 @@ impl ZeqonApp {
             config,
             audio,
             view: ActiveView::Deck,
+            scene_draft: String::new(),
             save_status: None,
         }
     }
@@ -65,6 +67,9 @@ impl ZeqonApp {
         self.config.preferred_input_node = self.audio.preferred_input_node.clone();
         self.config.pinned_streams = self.audio.pinned_streams.clone();
         self.config.device_eq_profiles = self.audio.device_eq_profiles.clone();
+        self.config.device_preferences = self.audio.device_preferences.clone();
+        self.config.routing_scenes = self.audio.routing_scenes.clone();
+        self.config.active_scene_name = self.audio.active_scene_name.clone();
         self.config.balance = self.audio.balance;
     }
 
@@ -90,6 +95,53 @@ impl eframe::App for ZeqonApp {
         let palette = self.palette();
         let glow = self.config.glow_intensity;
         let screws = self.config.show_screws;
+
+        // Keyboard-only hotkeys (ignored while typing inside a text field)
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        if !typing {
+            if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Num1)) {
+                self.view = ActiveView::Deck;
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Num2)) {
+                self.view = ActiveView::Eq;
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Num3)) {
+                self.view = ActiveView::Streams;
+                self.audio.refresh_now();
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::Num4)) {
+                self.view = ActiveView::Settings;
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::M)) {
+                let next = !self.audio.master_muted;
+                self.audio.master_muted = next;
+                if let Some(d) = self.audio.default_output().map(|d| d.id) {
+                    self.audio.send_mute(d, next);
+                }
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::E)) {
+                let next = !self.audio.eq_enabled;
+                self.audio.set_dsp_enabled(next, now);
+                self.persist_config();
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::B)) {
+                let next = !self
+                    .audio
+                    .bt_autoswitch_disabled
+                    .unwrap_or(self.config.lock_bt_profile);
+                self.config.lock_bt_profile = next;
+                self.persist_config();
+                self.audio.set_bt_lock(next, now);
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                let next = (self.audio.master_volume + 0.05).clamp(0.0, self.max_vol());
+                self.audio.master_volume = next;
+                if let Some(d) = self.audio.default_output().map(|d| d.id) {
+                    self.audio.send_volume(d, next, true);
+                }
+            } else if ui.ctx().input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                let next = (self.audio.master_volume - 0.05).clamp(0.0, self.max_vol());
+                self.audio.master_volume = next;
+                if let Some(d) = self.audio.default_output().map(|d| d.id) {
+                    self.audio.send_volume(d, next, true);
+                }
+            }
+        }
 
         if let Some((_, until)) = &self.audio.status_toast {
             if now > *until {
@@ -1139,6 +1191,97 @@ impl ZeqonApp {
             .cloned()
             .collect();
         let streams = self.audio.streams.clone();
+        let rec_streams = self.audio.recording_streams.clone();
+        let inputs_snapshot: Vec<(u32, String, String)> = self
+            .audio
+            .devices
+            .iter()
+            .filter(|d| d.kind == DeviceKind::Input)
+            .map(|d| (d.id, d.code.clone(), d.name.clone()))
+            .collect();
+        let dsp_sink_id = self
+            .audio
+            .devices
+            .iter()
+            .find(|d| d.node_name == DSP_SINK_NAME)
+            .map(|d| d.id);
+
+        // 0. Routing Scenes ("Dual Mode" one-click setups: VC Split / Solo / Speakers)
+        hardware_tile(ui, None, false, 10.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("ROUTING SCENES")
+                        .font(ThemePalette::mono(10.5))
+                        .color(palette.led_peak),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if nav_tab(ui, Vec2::new(72.0, 22.0), "SAVE NEW", false, palette, glow).clicked()
+                    {
+                        let name = if self.scene_draft.trim().is_empty() {
+                            format!("Scene {}", self.audio.routing_scenes.len() + 1)
+                        } else {
+                            self.scene_draft.trim().to_string()
+                        };
+                        let bt_lock = self
+                            .audio
+                            .bt_autoswitch_disabled
+                            .unwrap_or(self.config.lock_bt_profile);
+                        self.audio.save_scene(name, bt_lock, now);
+                        self.scene_draft.clear();
+                        self.persist_config();
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.scene_draft)
+                            .hint_text("e.g. VC Split")
+                            .desired_width(120.0),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+
+            if self.audio.routing_scenes.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "Pin your apps/devices below, then save a scene (e.g. VC Split, Solo, Speakers) for 1-click switching.",
+                    )
+                    .font(ThemePalette::label(10.5))
+                    .color(ThemePalette::TEXT_DIM),
+                );
+            } else {
+                let scenes_snap = self.audio.routing_scenes.clone();
+                let mut apply_idx = None;
+                let mut delete_idx = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                    for (idx, sc) in scenes_snap.iter().enumerate() {
+                        let is_active = self.audio.active_scene_name.as_deref()
+                            == Some(sc.name.as_str());
+                        let w = (sc.name.len() as f32 * 7.2 + 20.0).max(58.0);
+                        if nav_tab(ui, Vec2::new(w, 24.0), &sc.name, is_active, palette, glow)
+                            .clicked()
+                        {
+                            apply_idx = Some(idx);
+                        }
+                        if nav_tab(ui, Vec2::new(22.0, 24.0), "×", false, palette, glow)
+                            .on_hover_text("Delete scene")
+                            .clicked()
+                        {
+                            delete_idx = Some(idx);
+                        }
+                    }
+                });
+                if let Some(i) = apply_idx {
+                    self.audio.apply_scene(i, now);
+                    self.persist_config();
+                }
+                if let Some(i) = delete_idx {
+                    self.audio.delete_scene(i);
+                    self.persist_config();
+                }
+            }
+        });
+
+        ui.add_space(7.0);
 
         hardware_tile(ui, None, screws, 10.0, |ui| {
             ui.horizontal(|ui| {
@@ -1447,6 +1590,21 @@ impl ZeqonApp {
                                     self.audio.toggle_pin_stream(st.id);
                                     self.persist_config();
                                 }
+                                let on_eq = dsp_sink_id == Some(st.target_device_id);
+                                if nav_tab(
+                                    ui,
+                                    Vec2::new(40.0, 22.0),
+                                    if on_eq { "EQ" } else { "RAW" },
+                                    on_eq,
+                                    palette,
+                                    glow,
+                                )
+                                .on_hover_text("EQ routes app through 10-band EQ; RAW bypasses EQ directly to hardware")
+                                .clicked()
+                                {
+                                    self.audio.toggle_stream_eq(st.id, now);
+                                    self.persist_config();
+                                }
                                 if nav_tab(
                                     ui,
                                     Vec2::new(46.0, 22.0),
@@ -1506,6 +1664,106 @@ impl ZeqonApp {
                         );
                         if resp.changed() || resp.drag_stopped() {
                             self.audio.send_volume(st.id, vol, resp.drag_stopped());
+                        }
+                    });
+                ui.add_space(5.0);
+            }
+        });
+
+        ui.add_space(7.0);
+
+        // Per-App Recording / Mic Streams (full pavucontrol Recording tab parity)
+        hardware_tile(ui, None, false, 10.0, |ui| {
+            ui.label(
+                RichText::new("RECORDING / MIC APPS")
+                    .font(ThemePalette::mono(10.5))
+                    .color(palette.led_peak),
+            );
+            ui.add_space(6.0);
+
+            if rec_streams.is_empty() {
+                ui.label(
+                    RichText::new("No apps currently recording from a microphone.")
+                        .font(ThemePalette::label(11.5))
+                        .color(ThemePalette::TEXT_DIM),
+                );
+            }
+
+            for rec in rec_streams {
+                egui::Frame::NONE
+                    .fill(ThemePalette::WELL_BG)
+                    .stroke(Stroke::new(1.0, ThemePalette::WELL_BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&rec.app_name)
+                                        .font(ThemePalette::label(12.0))
+                                        .color(ThemePalette::TEXT_PRIMARY),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if nav_tab(
+                                    ui,
+                                    Vec2::new(46.0, 22.0),
+                                    if rec.muted { "MUTE" } else { "ON" },
+                                    !rec.muted,
+                                    palette,
+                                    glow,
+                                )
+                                .clicked()
+                                {
+                                    self.audio.send_mute(rec.id, !rec.muted);
+                                }
+                                let mut src_id = rec.source_device_id;
+                                let current_code = inputs_snapshot
+                                    .iter()
+                                    .find(|(id, _, _)| *id == src_id)
+                                    .map(|(_, c, _)| c.as_str())
+                                    .unwrap_or("MIC");
+                                egui::ComboBox::from_id_salt(("rec_route", rec.id))
+                                    .selected_text(
+                                        RichText::new(current_code).font(ThemePalette::mono(9.5)),
+                                    )
+                                    .width(84.0)
+                                    .show_ui(ui, |ui| {
+                                        for (id, code, name) in &inputs_snapshot {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut src_id,
+                                                    *id,
+                                                    format!("{code} · {name}"),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.audio.route_recording(rec.id, *id);
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+                        ui.add_space(4.0);
+                        let mut vol = rec.volume;
+                        let txt = if rec.muted {
+                            "MUTE".to_string()
+                        } else {
+                            format!("{}%", (vol * 100.0).round() as i32)
+                        };
+                        let resp = linear_fader(
+                            ui,
+                            &mut vol,
+                            0.0..=1.0,
+                            &rec.media_role.to_uppercase(),
+                            &txt,
+                            palette,
+                            glow,
+                            rec.muted,
+                        );
+                        if resp.changed() || resp.drag_stopped() {
+                            self.audio.send_volume(rec.id, vol, resp.drag_stopped());
                         }
                     });
                 ui.add_space(5.0);
@@ -1755,6 +2013,25 @@ impl ZeqonApp {
                 self.audio.set_guard_enabled(guard_on);
                 self.persist_config();
             }
+            if pill_toggle(
+                ui,
+                &mut self.config.show_tray_icon,
+                "SYSTEM TRAY ICON (RESTART GUARD TO APPLY)",
+                palette,
+                glow,
+            )
+            .changed()
+            {
+                self.persist_config();
+                if self.audio.guard_running {
+                    self.audio.set_guard_enabled(true);
+                }
+            }
+            ui.label(
+                RichText::new("Keys: 1-4 tabs · M mute · E EQ · B BT lock · ↑/↓ vol · Esc close")
+                    .font(ThemePalette::mono(8.5))
+                    .color(ThemePalette::TEXT_DIM),
+            );
             ui.label(
                 RichText::new(format!(
                     "EQ svc: {}   ·   Guard svc: {}   (survives closing window & reboot)",

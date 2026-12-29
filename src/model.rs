@@ -1,7 +1,7 @@
 use crate::dsp::{self, DSP_SINK_NAME, DspParams};
 use crate::pipewire::{self, PipeWireSnapshot};
 use crate::spectrum::LiveSpectrum;
-use crate::theme::{AppConfig, DeviceEqProfile};
+use crate::theme::{AppConfig, DeviceEqProfile, DevicePreference, RoutingScene};
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -51,6 +51,17 @@ pub struct AudioStream {
     pub pinned_to_target: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct RecordingStream {
+    pub id: u32,
+    pub serial: Option<u32>,
+    pub app_name: String,
+    pub media_role: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub source_device_id: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct EqPreset {
     pub name: &'static str,
@@ -87,6 +98,11 @@ pub enum AudioCommand {
         serial: Option<u32>,
         app_name: String,
         target_sink_name: String,
+    },
+    MoveRecording {
+        serial: Option<u32>,
+        app_name: String,
+        target_source_name: String,
     },
     SetBtAutoswitchDisabled(bool),
     StartDsp {
@@ -132,6 +148,7 @@ pub struct AudioState {
     pub eq_bands: [f32; 10],
     pub devices: Vec<AudioDevice>,
     pub streams: Vec<AudioStream>,
+    pub recording_streams: Vec<RecordingStream>,
     pub meter_levels: [f32; 14],
     pub peak_holds: [f32; 14],
     pub bt_autoswitch_disabled: Option<bool>,
@@ -142,8 +159,12 @@ pub struct AudioState {
     pub using_fallback_output: bool,
     pub active_eq_device_node: Option<String>,
     pub device_eq_profiles: HashMap<String, DeviceEqProfile>,
+    pub device_preferences: HashMap<String, DevicePreference>,
+    pub routing_scenes: Vec<RoutingScene>,
+    pub active_scene_name: Option<String>,
     pub pinned_streams: HashMap<String, String>,
 
+    seen_bt_nodes: std::collections::HashSet<String>,
     spectrum: LiveSpectrum,
     last_dsp_target_node: Option<String>,
     last_local_change: HashMap<u32, Instant>,
@@ -223,6 +244,20 @@ impl AudioState {
                                     &target_sink_name,
                                 ) {
                                     let _ = evt_tx.send(AudioEvent::Notice(format!("Route error: {e}")));
+                                }
+                                refresh = true;
+                            }
+                            AudioCommand::MoveRecording {
+                                serial,
+                                app_name,
+                                target_source_name,
+                            } => {
+                                if let Err(e) = pipewire::move_recording_to_source(
+                                    serial,
+                                    &app_name,
+                                    &target_source_name,
+                                ) {
+                                    let _ = evt_tx.send(AudioEvent::Notice(format!("Mic route error: {e}")));
                                 }
                                 refresh = true;
                             }
@@ -401,6 +436,7 @@ impl AudioState {
             eq_bands: config.dsp_eq_bands,
             devices: mock_devices(),
             streams: mock_streams(),
+            recording_streams: Vec::new(),
             meter_levels: [
                 0.32, 0.54, 0.71, 0.60, 0.45, 0.50, 0.68, 0.74, 0.56, 0.40, 0.62, 0.72, 0.52, 0.34,
             ],
@@ -414,7 +450,11 @@ impl AudioState {
             using_fallback_output: false,
             active_eq_device_node: None,
             device_eq_profiles: config.device_eq_profiles.clone(),
+            device_preferences: config.device_preferences.clone(),
+            routing_scenes: config.routing_scenes.clone(),
+            active_scene_name: config.active_scene_name.clone(),
             pinned_streams: config.pinned_streams.clone(),
+            seen_bt_nodes: std::collections::HashSet::new(),
             spectrum: LiveSpectrum::start(config.animate_meters),
             last_dsp_target_node: None,
             last_local_change: HashMap::new(),
@@ -745,6 +785,49 @@ impl AudioState {
 
                     self.devices = snap.devices;
                     self.streams = snap.streams;
+                    self.recording_streams = snap.recording_streams;
+
+                    // Auto-restore saved codec & volume whenever a Bluetooth output device connects!
+                    let current_bt: std::collections::HashSet<String> = self
+                        .devices
+                        .iter()
+                        .filter(|d| d.kind == DeviceKind::Output && d.is_bluetooth)
+                        .map(|d| d.node_name.clone())
+                        .collect();
+                    let newly_connected: Vec<String> = current_bt
+                        .difference(&self.seen_bt_nodes)
+                        .cloned()
+                        .collect();
+                    self.seen_bt_nodes = current_bt;
+                    for node_name in newly_connected {
+                        if let Some(pref) = self.device_preferences.get(&node_name).cloned() {
+                            if let Some(dev) = self.devices.iter().find(|d| d.node_name == node_name)
+                            {
+                                if let Some(ref prof_name) = pref.preferred_profile_name {
+                                    if let Some(prof) = dev
+                                        .available_profiles
+                                        .iter()
+                                        .find(|p| &p.name == prof_name)
+                                    {
+                                        if dev.active_profile_idx != Some(prof.index) {
+                                            if let Some(cid) = dev.card_id {
+                                                let _ = self.cmd_tx.send(AudioCommand::SetProfile {
+                                                    card_id: cid,
+                                                    profile_index: prof.index,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(vol) = pref.preferred_volume {
+                                    let _ = self.cmd_tx.send(AudioCommand::SetVolume {
+                                        node_id: dev.id,
+                                        volume: vol,
+                                    });
+                                }
+                            }
+                        }
+                    }
 
                     if let Some((v, m)) = self.default_output().map(|o| (o.volume, o.muted)) {
                         self.master_volume = v;
@@ -798,11 +881,24 @@ impl AudioState {
 
     pub fn send_volume(&mut self, node_id: u32, volume: f32, force: bool) {
         self.last_local_change.insert(node_id, Instant::now());
+        let mut dev_node_for_pref = None;
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == node_id) {
             d.volume = volume;
+            if d.is_bluetooth && d.kind == DeviceKind::Output {
+                dev_node_for_pref = Some(d.node_name.clone());
+            }
+        }
+        if let Some(node_name) = dev_node_for_pref {
+            self.device_preferences
+                .entry(node_name)
+                .or_default()
+                .preferred_volume = Some(volume);
         }
         if let Some(s) = self.streams.iter_mut().find(|s| s.id == node_id) {
             s.volume = volume;
+        }
+        if let Some(r) = self.recording_streams.iter_mut().find(|r| r.id == node_id) {
+            r.volume = volume;
         }
         if !self.connected {
             return;
@@ -860,6 +956,9 @@ impl AudioState {
         }
         if let Some(s) = self.streams.iter_mut().find(|s| s.id == node_id) {
             s.muted = muted;
+        }
+        if let Some(r) = self.recording_streams.iter_mut().find(|r| r.id == node_id) {
+            r.muted = muted;
         }
         if self.connected {
             let _ = self.cmd_tx.send(AudioCommand::SetMute { node_id, muted });
@@ -922,10 +1021,25 @@ impl AudioState {
 
     pub fn set_profile(&mut self, device_id: u32, profile_index: i32, desc: String) {
         let mut card_id = None;
+        let mut bt_save = None;
         if let Some(dev) = self.devices.iter_mut().find(|d| d.id == device_id) {
             dev.active_profile_idx = Some(profile_index);
             dev.profile = desc;
             card_id = dev.card_id;
+            if dev.is_bluetooth {
+                let p_name = dev
+                    .available_profiles
+                    .iter()
+                    .find(|p| p.index == profile_index)
+                    .map(|p| p.name.clone());
+                bt_save = Some((dev.node_name.clone(), p_name));
+            }
+        }
+        if let Some((node_name, Some(p_name))) = bt_save {
+            self.device_preferences
+                .entry(node_name)
+                .or_default()
+                .preferred_profile_name = Some(p_name);
         }
         if self.connected {
             if let Some(cid) = card_id {
@@ -933,6 +1047,137 @@ impl AudioState {
                     card_id: cid,
                     profile_index,
                 });
+            }
+        }
+    }
+
+    pub fn route_recording(&mut self, rec_id: u32, target_source_id: u32) {
+        let Some(src_name) = self
+            .devices
+            .iter()
+            .find(|d| d.id == target_source_id && d.kind == DeviceKind::Input)
+            .map(|d| d.node_name.clone())
+        else {
+            return;
+        };
+        let mut payload = None;
+        if let Some(r) = self.recording_streams.iter_mut().find(|r| r.id == rec_id) {
+            r.source_device_id = target_source_id;
+            payload = Some((r.serial, r.app_name.clone()));
+        }
+        if self.connected {
+            if let Some((serial, app_name)) = payload {
+                let _ = self.cmd_tx.send(AudioCommand::MoveRecording {
+                    serial,
+                    app_name,
+                    target_source_name: src_name,
+                });
+            }
+        }
+    }
+
+    /// Toggles a playback stream between EQ (`zeqon_dsp_sink`) and RAW (direct hardware output).
+    /// Lets music get 10-band EQ while keeping voice calls clean and untouched.
+    pub fn toggle_stream_eq(&mut self, stream_id: u32, now: f64) {
+        let dsp_id = self
+            .devices
+            .iter()
+            .find(|d| d.node_name == DSP_SINK_NAME)
+            .map(|d| d.id);
+        let raw_hw_id = self
+            .current_hw_target()
+            .and_then(|n| {
+                self.devices
+                    .iter()
+                    .find(|d| d.kind == DeviceKind::Output && d.node_name == n)
+                    .map(|d| d.id)
+            });
+
+        let cur_target = self
+            .streams
+            .iter()
+            .find(|s| s.id == stream_id)
+            .map(|s| s.target_device_id);
+        let Some(cur_id) = cur_target else {
+            return;
+        };
+
+        let on_dsp = dsp_id == Some(cur_id);
+        if on_dsp {
+            if let Some(hw_id) = raw_hw_id {
+                self.route_stream(stream_id, hw_id);
+                self.notify("Stream -> RAW (direct hardware, EQ bypassed)", now);
+            }
+        } else if let Some(d_id) = dsp_id {
+            self.route_stream(stream_id, d_id);
+            self.notify("Stream -> EQ (routed through Zeqon 10-band EQ)", now);
+        } else {
+            self.notify("Turn EQ ON first to route apps through EQ", now);
+        }
+    }
+
+    pub fn save_scene(&mut self, name: String, bt_lock: bool, now: f64) {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let scene = RoutingScene {
+            name: trimmed.clone(),
+            default_output_node: self.current_hw_target(),
+            default_input_node: self
+                .preferred_input_node
+                .clone()
+                .or_else(|| self.default_input().map(|d| d.node_name.clone())),
+            bt_lock,
+            eq_enabled: self.eq_enabled,
+            eq_preset_idx: self.active_preset_idx,
+            pinned_streams: self.pinned_streams.clone(),
+        };
+        if let Some(existing) = self.routing_scenes.iter_mut().find(|s| s.name == trimmed) {
+            *existing = scene;
+        } else {
+            self.routing_scenes.push(scene);
+        }
+        self.active_scene_name = Some(trimmed.clone());
+        self.notify(format!("Scene saved: {trimmed}"), now);
+    }
+
+    pub fn apply_scene(&mut self, idx: usize, now: f64) {
+        let Some(scene) = self.routing_scenes.get(idx).cloned() else {
+            return;
+        };
+        self.pinned_streams = scene.pinned_streams;
+        if let Some(ref out_n) = scene.default_output_node {
+            self.preferred_output_node = Some(out_n.clone());
+        }
+        if let Some(ref in_n) = scene.default_input_node {
+            self.preferred_input_node = Some(in_n.clone());
+        }
+        self.set_bt_lock(scene.bt_lock, now);
+        self.apply_preset(scene.eq_preset_idx);
+        if scene.eq_enabled != self.eq_enabled {
+            self.set_dsp_enabled(scene.eq_enabled, now);
+        } else if !scene.eq_enabled {
+            if let Some(ref out_n) = scene.default_output_node {
+                if let Some(id) = self
+                    .devices
+                    .iter()
+                    .find(|d| d.node_name == *out_n)
+                    .map(|d| d.id)
+                {
+                    self.set_default_device(id, DeviceKind::Output);
+                }
+            }
+        }
+        self.active_scene_name = Some(scene.name.clone());
+        self.notify(format!("Scene active: {}", scene.name), now);
+    }
+
+    pub fn delete_scene(&mut self, idx: usize) {
+        if idx < self.routing_scenes.len() {
+            let removed = self.routing_scenes.remove(idx);
+            if self.active_scene_name.as_deref() == Some(removed.name.as_str()) {
+                self.active_scene_name = None;
             }
         }
     }

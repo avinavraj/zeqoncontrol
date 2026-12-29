@@ -4,6 +4,7 @@ mod model;
 mod pipewire;
 mod spectrum;
 mod theme;
+mod tray;
 mod widgets;
 
 use app::ZeqonApp;
@@ -84,7 +85,13 @@ fn main() -> Result<(), eframe::Error> {
 /// and per-app pinned routing 24/7 even while the GUI window is closed.
 /// Automatically falls back to the system default device if a locked Bluetooth/audio device disconnects.
 fn run_guard_daemon() {
+    let init_cfg = AppConfig::load();
+    if init_cfg.show_tray_icon {
+        tray::spawn_tray();
+    }
+
     let mut last_dsp_target: Option<String> = None;
+    let mut seen_bt_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         let cfg = AppConfig::load();
         if let Some(snap) = pipewire::fetch_snapshot() {
@@ -93,6 +100,37 @@ fn run_guard_daemon() {
                     let _ = pipewire::set_bt_autoswitch_disabled(cfg.lock_bt_profile);
                 }
             }
+
+            // Auto-restore preferred codec & volume when a saved Bluetooth headset reconnects
+            let current_bt: std::collections::HashSet<String> = snap
+                .devices
+                .iter()
+                .filter(|d| d.kind == DeviceKind::Output && d.is_bluetooth)
+                .map(|d| d.node_name.clone())
+                .collect();
+            for node_name in current_bt.difference(&seen_bt_nodes) {
+                if let Some(pref) = cfg.device_preferences.get(node_name) {
+                    if let Some(dev) = snap.devices.iter().find(|d| d.node_name == *node_name) {
+                        if let Some(ref prof_name) = pref.preferred_profile_name {
+                            if let Some(prof) = dev
+                                .available_profiles
+                                .iter()
+                                .find(|p| &p.name == prof_name)
+                            {
+                                if dev.active_profile_idx != Some(prof.index) {
+                                    if let Some(cid) = dev.card_id {
+                                        let _ = pipewire::set_profile(cid, prof.index);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(vol) = pref.preferred_volume {
+                            let _ = pipewire::set_volume(dev.id, vol);
+                        }
+                    }
+                }
+            }
+            seen_bt_nodes = current_bt;
 
             let dsp_running = dsp::is_dsp_active();
 
