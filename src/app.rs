@@ -671,11 +671,14 @@ impl ZeqonApp {
 
                     ui.label(
                         RichText::new(format!(
-                            "{} profile(s) reported by PipeWire",
+                            "{} codec(s) supported by this device",
                             dev.available_profiles.len()
                         ))
                         .font(ThemePalette::mono(8.5))
                         .color(ThemePalette::TEXT_DIM),
+                    )
+                    .on_hover_text(
+                        "Only codecs negotiated between your headset and PipeWire/BlueZ appear here.",
                     );
                 } else {
                     ui.label(

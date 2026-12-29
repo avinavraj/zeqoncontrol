@@ -94,25 +94,23 @@ pub fn fetch_snapshot() -> Option<PipeWireSnapshot> {
                                 .and_then(Value::as_str)
                                 .or_else(|| ep.get("name").and_then(Value::as_str)),
                         ) {
-                            let avail = ep
-                                .get("available")
-                                .and_then(Value::as_str)
-                                .unwrap_or("yes");
-                            if avail != "no" {
-                                profiles.push(AudioProfile {
-                                    index: idx as i32,
-                                    name: ep
+                                    let p_name = ep
                                         .get("name")
                                         .and_then(Value::as_str)
                                         .unwrap_or("")
-                                        .to_string(),
-                                    description: desc.to_string(),
-                                    codec_label: short_codec_label(
-                                        ep.get("name").and_then(Value::as_str).unwrap_or(""),
-                                        desc,
-                                    ),
-                                });
-                            }
+                                        .to_string();
+                                    let avail = ep
+                                        .get("available")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("yes");
+                                    if avail != "no" {
+                                        profiles.push(AudioProfile {
+                                            index: idx as i32,
+                                            codec_label: short_codec_label(&p_name, desc),
+                                            name: p_name,
+                                            description: desc.to_string(),
+                                        });
+                                    }
                         }
                     }
                 }
@@ -131,6 +129,8 @@ pub fn fetch_snapshot() -> Option<PipeWireSnapshot> {
                         .unwrap_or("")
                         .to_string();
                 }
+                // Sort Bluetooth/card profiles best-first: high-res A2DP, then wideband HFP (LC3-SWB/mSBC), then CVSD, then Off.
+                profiles.sort_by_key(|p| profile_rank(&p.codec_label));
                 cards.insert(id, (active_idx, active_desc, profiles));
             }
             "PipeWire:Interface:Link" => {
@@ -335,22 +335,57 @@ fn extract_volume_mute(info: &Value) -> (f32, bool) {
     (vol.unwrap_or(1.0), muted.unwrap_or(false))
 }
 
+fn profile_rank(label: &str) -> u8 {
+    match label {
+        "LDAC" => 0,
+        "OPUS" => 1,
+        "APTX-HD" => 2,
+        "AAC" => 3,
+        "SBC-XQ" => 4,
+        "APTX-LL" => 5,
+        "APTX" => 6,
+        "FASTSTREAM" => 7,
+        "SBC" => 8,
+        "LC3-SWB" => 9,
+        "LC3" => 10,
+        "MSBC" => 11,
+        "G722" => 12,
+        "CVSD" => 13,
+        "HFP" => 14,
+        "A2DP" => 15,
+        "OFF" => 255,
+        _ => 50,
+    }
+}
+
 fn short_codec_label(name: &str, desc: &str) -> String {
     let lower = format!("{name} {desc}").to_lowercase();
     if name == "off" || lower.trim() == "off" {
         "OFF".into()
-    } else if lower.contains("sbc-xq") || lower.contains("sbc_xq") {
-        "SBC-XQ".into()
+    } else if lower.contains("lc3-swb") || lower.contains("lc3_swb") || lower.contains("swb") {
+        "LC3-SWB".into()
+    } else if lower.contains("lc3") {
+        "LC3".into()
     } else if lower.contains("ldac") {
         "LDAC".into()
-    } else if lower.contains("aptx-hd") || lower.contains("aptx hd") {
+    } else if lower.contains("opus") {
+        "OPUS".into()
+    } else if lower.contains("aptx-hd") || lower.contains("aptx_hd") || lower.contains("aptx hd") {
         "APTX-HD".into()
+    } else if lower.contains("aptx-ll") || lower.contains("aptx_ll") || lower.contains("aptx ll") {
+        "APTX-LL".into()
     } else if lower.contains("aptx") {
         "APTX".into()
+    } else if lower.contains("faststream") {
+        "FASTSTREAM".into()
     } else if lower.contains("aac") {
         "AAC".into()
+    } else if lower.contains("sbc-xq") || lower.contains("sbc_xq") {
+        "SBC-XQ".into()
     } else if lower.contains("msbc") {
         "MSBC".into()
+    } else if lower.contains("g722") {
+        "G722".into()
     } else if lower.contains("cvsd") {
         "CVSD".into()
     } else if lower.contains("sbc") {
@@ -360,7 +395,7 @@ fn short_codec_label(name: &str, desc: &str) -> String {
     } else if lower.contains("a2dp") {
         "A2DP".into()
     } else {
-        desc.chars().take(8).collect::<String>().to_uppercase()
+        desc.chars().take(10).collect::<String>().to_uppercase()
     }
 }
 
