@@ -102,7 +102,14 @@ sudo pacman -S --needed rust pkgconf pipewire wireplumber libpulse libglvnd wayl
 
 ## Installation
 
-### 1. User-local install (recommended, no `sudo`)
+### 1. One-line install (prebuilt binary, no `sudo`)
+Downloads the latest GitHub release binary (`x86_64`), desktop entry, icons, and enables `zeqoncontrol-guard.service`:
+```bash
+curl -fsSL https://raw.githubusercontent.com/avinavraj/zeqoncontrol/main/scripts/install-release.sh | bash
+```
+*(Pin a specific release with `ZEQON_VERSION=v0.1.0` before `bash`. You can review [`scripts/install-release.sh`](scripts/install-release.sh) before running it.)*
+
+### 2. Build from source (user-local, no `sudo`)
 ```bash
 git clone https://github.com/avinavraj/zeqoncontrol.git
 cd zeqoncontrol
@@ -118,13 +125,13 @@ cargo build --release
 
 It also detects your active WM and prints the matching floating rule snippet.
 
-### 2. Arch / CachyOS / EndeavourOS package (`PKGBUILD`)
+### 3. Arch / CachyOS / EndeavourOS package (`PKGBUILD`)
 ```bash
 makepkg -si
 ```
 *(After building with `makepkg`, update `url` in `PKGBUILD` if you fork or publish to the AUR.)*
 
-### 3. NixOS (`flake.nix`)
+### 4. NixOS (`flake.nix`)
 ```bash
 nix run .
 ```
